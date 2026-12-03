@@ -1,0 +1,70 @@
+name: terraform
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform fmt -check -recursive
+      - name: validate every root and module
+        run: |
+          for d in bootstrap envs/dev modules/*; do
+            terraform -chdir="$d" init -backend=false -input=false >/dev/null
+            terraform -chdir="$d" validate
+          done
+      - uses: terraform-linters/setup-tflint@v4
+      - run: tflint --init && tflint --recursive --config "$PWD/.tflint.hcl"
+
+  # Plan on PRs and apply on main, only once AWS is wired up:
+  # set repository variables AWS_ROLE_ARN (bootstrap output) and TF_STATE_BUCKET.
+  plan:
+    needs: check
+    if: vars.AWS_ROLE_ARN != '' && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    concurrency: terraform-dev
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: envs/dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: af-south-1
+      - run: terraform init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" -backend-config="region=af-south-1"
+      - run: terraform plan -input=false
+
+  apply:
+    needs: check
+    if: vars.AWS_ROLE_ARN != '' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: dev
+    concurrency: terraform-dev
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: envs/dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: af-south-1
+      - run: terraform init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" -backend-config="region=af-south-1"
+      - run: terraform apply -input=false -auto-approve
